@@ -1,0 +1,55 @@
+name: Set up performance test environment
+description: Installs Node deps, Java and Apache JMeter, then starts the Firebase Auth emulator on 127.0.0.1:9099.
+inputs:
+  jmeter-version:
+    description: Apache JMeter version
+    default: '5.6.3'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: npm
+        cache-dependency-path: tests/package-lock.json
+
+    - name: Install test tooling
+      shell: bash
+      working-directory: tests
+      run: npm ci
+
+    - name: Cache JMeter
+      id: jmeter-cache
+      uses: actions/cache@v4
+      with:
+        path: ~/jmeter
+        key: jmeter-${{ inputs.jmeter-version }}
+
+    - name: Install JMeter
+      shell: bash
+      env:
+        V: ${{ inputs.jmeter-version }}
+      run: |
+        if [ ! -x "$HOME/jmeter/apache-jmeter-$V/bin/jmeter" ]; then
+          mkdir -p "$HOME/jmeter"
+          curl -sSfL --retry 3 "https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-$V.tgz" \
+            | tar xz -C "$HOME/jmeter"
+        fi
+        echo "JMETER_HOME=$HOME/jmeter/apache-jmeter-$V" >> "$GITHUB_ENV"
+        "$HOME/jmeter/apache-jmeter-$V/bin/jmeter" --version | tail -n 3
+
+    - name: Start Firebase Auth emulator
+      shell: bash
+      working-directory: tests
+      run: |
+        nohup npx firebase emulators:start --only auth --project demo-dontchaoda > emulator.log 2>&1 &
+        for i in $(seq 1 60); do
+          if curl -sf http://127.0.0.1:9099/ > /dev/null; then echo "Emulator ready"; exit 0; fi
+          sleep 2
+        done
+        echo "Emulator failed to start"; cat emulator.log; exit 1

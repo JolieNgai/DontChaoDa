@@ -1,0 +1,28 @@
+{
+  "smoke": {
+    "errorRate": 0,
+    "p95": 1000
+  },
+  "load": {
+    "errorRate": 0.01,
+    "p95": 500,
+    "p99": 1500,
+    "minThroughput": 20,
+    "regressionTolerance": 1.5,
+    "labels": {
+      "Login": { "p95": 500 },
+      "Register": { "p95": 800 }
+    }
+  },
+  "stress": {
+    "errorRate": 0.05,
+    "p95": 3000,
+    "regressionTolerance": 2.0
+  },
+  "soak": {
+    "errorRate": 0.01,
+    "p95": 800,
+    "maxDriftRatio": 2.0,
+    "regressionTolerance": 1.5
+  }
+}

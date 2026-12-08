@@ -1,0 +1,81 @@
+name: Performance
+
+# Load, stress and soak tests with JMeter against the Firebase Auth emulator.
+# They take minutes to hours, so they run on a schedule or on demand rather than on every push
+# (every push already gets the short smoke run in ci.yml).
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Test profile
+        type: choice
+        options: [load, stress, soak]
+        default: load
+      soak_minutes:
+        description: Soak duration in minutes (soak profile only)
+        default: '60'
+  schedule:
+    - cron: '0 19 * * *' # 03:00 SGT daily: load + stress
+    - cron: '0 20 * * 0' # 04:00 SGT Sunday: soak
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      profiles: ${{ steps.pick.outputs.profiles }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo 'profiles=["${{ inputs.profile }}"]' >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 20 * * 0" ]; then
+            echo 'profiles=["soak"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'profiles=["load","stress"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  jmeter:
+    name: JMeter ${{ matrix.profile }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJson(needs.plan.outputs.profiles) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-perf
+
+      - name: Run JMeter ${{ matrix.profile }} profile
+        env:
+          SOAK_MINUTES: ${{ inputs.soak_minutes || '60' }}
+        run: |
+          EXTRA=""
+          if [ "${{ matrix.profile }}" = "soak" ]; then
+            EXTRA="-Jduration=$(( SOAK_MINUTES * 60 ))"
+          fi
+          bash tests/performance/run-jmeter.sh "${{ matrix.profile }}" $EXTRA
+
+      - name: Emulator resource usage after run
+        if: always()
+        run: ps -o pid,rss,pcpu,etime,cmd -C node | head -n 5 || true
+
+      - name: Upload JMeter report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jmeter-${{ matrix.profile }}-report
+          path: |
+            tests/performance/results/
+            tests/emulator.log
+          retention-days: 30
+          if-no-files-found: ignore

@@ -1,0 +1,224 @@
+name: CI
+
+# Every push and PR runs the full regression suite: lint, unit, API contract (Vitest),
+# UI/instrumented (Android emulator) and a JMeter performance smoke test.
+# The nightly schedule re-runs everything against main to catch regressions from
+# dependency or environment drift. release.yml reuses this workflow as its quality gate.
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  schedule:
+    - cron: '0 18 * * *' # 02:00 SGT nightly regression run
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: '17'
+
+jobs:
+  build-unit:
+    name: Build, lint & unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Lint
+        run: ./gradlew lintDebug --console=plain
+
+      - name: Unit tests (JUnit)
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --console=plain
+
+      - name: Unit test summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          failed = []
+          for path in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
+              r = ET.parse(path).getroot()
+              t += int(r.get('tests', 0)); f += int(r.get('failures', 0))
+              e += int(r.get('errors', 0)); s += int(r.get('skipped', 0))
+              for tc in r.iter('testcase'):
+                  if tc.find('failure') is not None or tc.find('error') is not None:
+                      failed.append(f"{tc.get('classname').split('.')[-1]}.{tc.get('name')}")
+          print(f"## Unit tests: {t - f - e - s} passed, {f + e} failed, {s} skipped (of {t})")
+          for name in failed:
+              print(f"- FAILED: `{name}`")
+          PY
+
+      - name: Upload unit test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-and-lint-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+  vitest:
+    name: Vitest (API contract + tooling)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tests
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+
+      - run: npm ci
+
+      - name: Run Vitest against the Firebase Auth emulator
+        env:
+          CI: 'true'
+        run: npx firebase emulators:exec --only auth --project demo-dontchaoda "npx vitest run --coverage"
+
+      - name: Upload Vitest reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-reports
+          path: tests/reports/
+          if-no-files-found: ignore
+
+  ui-tests:
+    name: UI & integration tests (Android emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: build-unit
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [34]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM (hardware acceleration for the emulator)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Cache AVD snapshot
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-${{ matrix.api-level }}-x86_64-google_apis
+
+      - name: Create AVD snapshot
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "Generated AVD snapshot for caching."
+
+      - name: Run instrumented UI & Room integration tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: ./gradlew connectedDebugAndroidTest -PextraAbis=x86_64 --console=plain
+
+      - name: Upload instrumented test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-reports-api${{ matrix.api-level }}
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: ignore
+
+  performance-smoke:
+    name: Performance smoke (JMeter)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-perf
+
+      - name: Run JMeter smoke profile
+        run: bash tests/performance/run-jmeter.sh smoke
+
+      - name: Upload JMeter report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jmeter-smoke-report
+          path: |
+            tests/performance/results/
+            tests/emulator.log
+          if-no-files-found: ignore
+
+  regression-gate:
+    name: Regression gate
+    if: always()
+    needs: [build-unit, vitest, ui-tests, performance-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all suites passed
+        run: |
+          echo "## Regression gate" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Suite | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Build, lint & unit | ${{ needs.build-unit.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Vitest API contract | ${{ needs.vitest.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| UI / instrumented | ${{ needs.ui-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Performance smoke | ${{ needs.performance-smoke.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          for r in "${{ needs.build-unit.result }}" "${{ needs.vitest.result }}" "${{ needs.ui-tests.result }}" "${{ needs.performance-smoke.result }}"; do
+            if [ "$r" != "success" ]; then echo "Regression gate failed: a suite did not pass."; exit 1; fi
+          done

@@ -23,18 +23,53 @@ android {
         applicationId = "com.example.dontchaoda"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // CD (release.yml) passes these from the git tag / run number.
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 1
+        versionName = providers.gradleProperty("versionName").orNull ?: "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+            // CI runs instrumented tests on an x86_64 emulator, which cannot install an
+            // arm64-only APK. Pass -PextraAbis=x86_64 (comma-separated) to add ABIs.
+            providers.gradleProperty("extraAbis").orNull
+                ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?.let { abiFilters += it }
         }
+    }
+
+    // Release signing for CD. Values come from environment variables (GitHub Actions secrets).
+    // When they are absent (local builds, forks) the release APK is left unsigned.
+    val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    lint {
+        // Report every issue (HTML/XML/SARIF uploaded by CI) but only fail the build on errors.
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = true
+        sarifReport = true
+    }
+
+    testOptions {
+        animationsDisabled = true
     }
 
     buildTypes {
         release {
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -13,3 +13,10 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Test tooling (Vitest / JMeter / Firebase emulator)
+node_modules/
+tests/reports/
+tests/performance/results/
+firebase-debug.log
+tests/emulator.log

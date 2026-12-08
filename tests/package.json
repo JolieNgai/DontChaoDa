@@ -1,0 +1,19 @@
+{
+  "name": "dontchaoda-tests",
+  "private": true,
+  "type": "module",
+  "description": "API contract tests (Vitest) and JMeter performance tooling for DontChaoDa",
+  "scripts": {
+    "test": "vitest run",
+    "test:unit": "vitest run scripts",
+    "test:api": "firebase emulators:exec --only auth --project demo-dontchaoda \"vitest run api\"",
+    "test:all": "firebase emulators:exec --only auth --project demo-dontchaoda \"vitest run\"",
+    "emulator": "firebase emulators:start --only auth --project demo-dontchaoda",
+    "perf:report": "node scripts/jmeter-report.mjs"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^3.2.4",
+    "firebase-tools": "^14.11.0",
+    "vitest": "^3.2.4"
+  }
+}
