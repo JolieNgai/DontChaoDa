@@ -83,6 +83,15 @@ describe('percentile', () => {
 });
 
 describe('summarize / aggregate', () => {
+  it('handles stress-sized runs with out-of-order timestamps', () => {
+    const samples = Array(349070).fill(sample(1500, 10));
+    samples[1] = sample(1000, 1000, 'Login', false);
+    samples[2] = sample(900, 10);
+    const stats = aggregate(samples);
+    expect(stats.TOTAL).toMatchObject({ count: 349070, errors: 1, throughput: 317336.36 });
+    expect(stats.Login).toEqual(stats.TOTAL);
+  });
+
   it('computes counts, error rate, latency stats and throughput', () => {
     const samples = [sample(0, 100), sample(500, 200), sample(900, 100, 'Login', false)];
     const s = summarize(samples);

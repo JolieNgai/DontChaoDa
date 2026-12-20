@@ -40,13 +40,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Lint
-        run: ./gradlew lintDebug --console=plain
+        run: bash ./gradlew lintDebug --console=plain
 
       - name: Unit tests (JUnit)
-        run: ./gradlew testDebugUnitTest --console=plain
+        run: bash ./gradlew testDebugUnitTest --console=plain
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --console=plain
+        run: bash ./gradlew assembleDebug --console=plain
 
       - name: Unit test summary
         if: always()
@@ -170,7 +170,7 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: ./gradlew connectedDebugAndroidTest -PextraAbis=x86_64 --console=plain
+          script: bash ./gradlew connectedDebugAndroidTest -PextraAbis=x86_64 --console=plain
 
       - name: Upload instrumented test reports
         if: always()

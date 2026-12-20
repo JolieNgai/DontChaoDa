@@ -90,9 +90,15 @@ export function summarize(samples) {
     return { count: 0, errors: 0, errorRate: 0, avg: 0, min: 0, max: 0, p50: 0, p90: 0, p95: 0, p99: 0, throughput: 0 };
   }
   const times = samples.map((s) => s.elapsed).sort((a, b) => a - b);
-  const errors = samples.filter((s) => !s.success).length;
-  const start = Math.min(...samples.map((s) => s.timeStamp));
-  const end = Math.max(...samples.map((s) => s.timeStamp + s.elapsed));
+  // Large stress runs exceed the JS argument limit if spread into Math.min/max.
+  let start = Infinity;
+  let end = -Infinity;
+  let errors = 0;
+  for (const sample of samples) {
+    start = Math.min(start, sample.timeStamp);
+    end = Math.max(end, sample.timeStamp + sample.elapsed);
+    if (!sample.success) errors++;
+  }
   const seconds = Math.max((end - start) / 1000, 0.001);
   return {
     count: samples.length,
